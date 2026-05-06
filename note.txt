@@ -1,0 +1,13 @@
+python camera.py --config_file config.json
+
+python tools/setup_roi.py --camera_name c1  # reads from config.json
+
+python tools/setup_direction.py --camera_name c1  # reads from config.json
+
+
+python tools/setup_roi.py --camera_name c6  # reads from config.json
+
+
+
+
+

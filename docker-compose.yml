@@ -1,0 +1,25 @@
+services:
+  itms_service:
+    build: .
+    image: itms-unified-service:latest
+    container_name: itms_system_unified
+    restart: unless-stopped
+    
+    # GPU Access configuration
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    network_mode: "host"
+
+    volumes:
+      - ./config.json:/app/config.json
+      - ./model:/app/model
+      - ./logs:/app/logs
+      - ./videos:/app/videos
+      - ./license:/app/license
+      - ./public_key.pem:/app/public_key.pem

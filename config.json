@@ -1,0 +1,220 @@
+{
+  "site_name": "MySite",
+  "verbose": false,
+  "enabled_cameras": [
+    "c2"
+  ],
+  "models": {
+    "device": "auto",
+    "ocr_model": "model/ocr/my_model.pt",
+    "vehicle_model": "model/vehicle_detection/yolov8n.pt",
+    "car_violation_model": "model/car_model/car_model.pt",
+    "bike_violation_model": "model/bike_model/bike_model.pt",
+    "vehicle_threshold": 0.4,
+    "max_violation_batch_size": 4,
+    "violation_consensus_threshold": 0.1,
+    "violation_threshold": 0.4,
+    "disabled_violations": {
+      "all_camera": [
+        "drinking"
+      ],
+      "entry_camera": [
+        "no_helmet",
+        "no_seatbelt"
+      ]
+    },
+    "ocr_threshold": 0.4,
+    "validate_indian_plate": false,
+    "min_plate_length": 2,
+    "use_fp16": false
+  },
+  "snapshot_config": {
+    "min_plate_confidence": 0.2,
+    "allow_no_plate_oversight": false,
+    "min_vehicle_confidence": 0.3
+  },
+  "crop_padding": {
+    "pad_top": 100,
+    "pad_bottom": 100,
+    "pad_left": 100,
+    "pad_right": 100,
+    "motorcycle_pad_top": 300
+  },
+  "camera_url": {
+    "c1": "videos/c1.mp4",
+    "c2": "videos/c2.mp4"
+  },
+  "url": {
+    "c1": "rtsp://admin:Oasys%40123@192.168.26.171:554/live",
+    "c2": "rtsp://admin:Oasys%40123@192.168.26.169:554/live"
+  },
+  "camera_numberplate_path": {
+    "c1": "c1",
+    "c2": "c2",
+    "parent_folder": "images"
+  },
+  "log_path": "logs",
+  "camera_fps": 4,
+  "zone_validation": false,
+  "batch_size": 2,
+  "max_plate_batch_size": 30,
+  "ocr_chunk_size": 30,
+  "show_video": false,
+  "draw_inference": false,
+  "feed_cuts_notification": false,
+  "outbound": true,
+  "mail_time_delay": 3600,
+  "regions": {
+    "c1": true,
+    "c2": true
+  },
+  "car_in": {
+    "c1": "[(0,0),(1920,0),(1920,1080),(0,1080)]",
+    "c2": "[(0,0),(1920,0),(1920,1080),(0,1080)]"
+  },
+  "centroid": {
+    "c1": "(960, 540)",
+    "c2": "(960, 540)"
+  },
+  "application_type": {
+    "c1": "normal",
+    "c2": "normal"
+  },
+  "bike_lnpr": {
+    "c1": false,
+    "c2": false
+  },
+  "sms_status": {
+    "c1": false,
+    "c2": false
+  },
+  "Collect_full_images": false,
+  "OCR_QUEUE_MAXSIZE": 500,
+  "EVIDENCE_QUEUE_MAXSIZE": 1000,
+  "db": {
+    "camera_id": {
+      "c1": "4de97df6-1f6d-43ba-b128-2b0aaa3ac2e6",
+      "c2": "8fe08770-8b1c-4388-8b1d-4dea690b8025"
+    },
+    "api_endpoint": "https://kato-bms-api.surveillant.tech/api/v1/vehicle_entries",
+    "Authorization": "API_KEY fe1558bc8037fecae995db31718f6661",
+    "resident_endpoint": "https://your-api.com/residents",
+    "state_change": "https://your-api.com/cameras/{}/state",
+    "state_auth_token": "Bearer YOUR_STATE_TOKEN",
+    "time_to_fly": 30
+  },
+  "rabbitmq": {
+    "host": "139.84.222.119",
+    "port": 5672,
+    "username": "guest",
+    "password": "password",
+    "queue_name": "vehicle_entries"
+  },
+  "minio": {
+    "host": "https://assets.gdnaidu.site",
+    "username": "admin-itms",
+    "password": "admin-itms",
+    "bucket": "traffic-api",
+    "secure": false,
+    "public_url": "https://assets.gdnaidu.site",
+    "send_evidence_clip": true
+  },
+  "test_db": {
+    "status": false,
+    "url": "",
+    "api_key": ""
+  },
+  "mqtt": {
+    "status": false,
+    "host": "localhost",
+    "port": "1883",
+    "username": "",
+    "password": "",
+    "topic": "lnpr/plates",
+    "topic_endpoint": "",
+    "mqtt_endpoint": "",
+    "serial_ids": {
+      "visitor_camera": "dcs_001",
+      "entry_camera": "dcs_002",
+      "exit_camera": "dcs_003",
+      "test_entry": "dcs_004"
+    }
+  },
+  "resident_mqtt": {
+    "topic": "lnpr/resident",
+    "host": "localhost",
+    "port": "1883",
+    "username": "",
+    "password": ""
+  },
+  "twilio": {
+    "status": false,
+    "account_sid": "",
+    "auth_token": "",
+    "from_number": "",
+    "phone_numbers": [],
+    "count_to_send": 1
+  },
+  "testing": {
+    "status": false,
+    "parent_folder": "test_images",
+    "car_image_folder": "cars",
+    "lp_images_folder": "plates"
+  },
+  "violation_ids": {
+    "no_seatbelt": "d2373fcf-3cd7-48f3-889a-47be80da5632",
+    "mobile_phone_usage": "4",
+    "drinking": "5",
+    "no_helmet": "cd12fdec-87f4-496d-a66d-1dd7f05e8a2e",
+    "triples": "0f12e08d-092b-4c06-8a7a-ab99f5d31a69",
+    "wrong_direction": "d33c29f7-4111-40e5-8da4-ac8786cce711"
+  },
+  "car_in_relative": {
+    "c2": [
+      [
+        0.0045,
+        0.0151
+      ],
+      [
+        0.9918,
+        0.0092
+      ],
+      [
+        0.9944,
+        0.9901
+      ],
+      [
+        0.0037,
+        0.9941
+      ]
+    ],
+    "c1": [
+      [
+        0.003,
+        0.0092
+      ],
+      [
+        0.9959,
+        0.0066
+      ],
+      [
+        0.9974,
+        0.9928
+      ],
+      [
+        0.0045,
+        0.9941
+      ]
+    ]
+  },
+  "direction_config": {},
+  "deduplication": {
+    "enabled": true,
+    "cooldown_seconds": 300,
+    "similarity_threshold": 0.85
+  },
+  "TRACKER_MAX_AGE": 2,
+  "DISTANCE_THRESHOLD": 1000,
+  "DISTANCE_SCALE_FACTOR": 2.5,
+  "IOU_THRESHOLD": 0.2
+}
