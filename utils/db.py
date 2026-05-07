@@ -17,6 +17,7 @@ import uuid
 from utils.minio_utils import MinioClient
 from utils.detect import ModelContainer
 from utils.rabbitmq_utils import RabbitMQProducer
+from utils.log_context import log_context
 
 logging = log.getLogger(__name__)
 response_500 = Queue()
@@ -212,6 +213,13 @@ class TextProcess:
             logging.info("Oops...! DCS for {} is not found".format(self.camera_name),exc_info=1)
 
     def text_process(self, number_string, max_p_conf, best_frame, plate_bbox, is_final, cam_name, v_type, v_bbox, event_id=None, obj_id=None):
+        # Ensure any logs from publisher/executor threads are routed to the right camera file.
+        # (These calls often run in ThreadPoolExecutor threads, not the camera thread.)
+        try:
+            log_context.camera_name = cam_name or self.camera_name
+        except Exception:
+            pass
+
         payload = {}
         files = {}
         # Early guard for empty frame
@@ -226,21 +234,6 @@ class TextProcess:
                 min_len = self.config["models"].get("min_plate_length", 7)
             bike_cond = min_len <= len(number_string) <= 12
             if bike_cond:
-                # Crop plate image from best_frame
-                if plate_bbox:
-                    px1, py1 = int(plate_bbox[0][0]), int(plate_bbox[0][1])
-                    px2, py2 = int(plate_bbox[1][0]), int(plate_bbox[1][1])
-                    number_plate_image = best_frame[py1:py2, px1:px2]
-                else:
-                    number_plate_image = best_frame
-                
-                # Final guard for imencode
-                if number_plate_image is None or number_plate_image.size == 0:
-                    number_plate_image = best_frame
-                
-                success, buff = cv2.imencode('.jpg', number_plate_image)
-                encoded_lp_image = buff.tobytes() if success else b""
-                
                 self.new_string = number_string
                 now_utc = datetime.now(timezone('UTC'))
                 t_new = now_utc.astimezone(timezone("Asia/Kolkata"))
@@ -292,8 +285,9 @@ class TextProcess:
 
                 # --- IF NEW EVENT, PROCEED WITH UPLOADS ---
                 # --- VEHICLE TYPE DETECTION & CROPPING ---
+
                     veh_type = v_type 
-                    vehicle_crop = best_frame # Default
+                    vehicle_crop = None
                     if best_frame is not None and v_bbox is not None:
                         try:
                             fh, fw = best_frame.shape[:2]
@@ -315,13 +309,42 @@ class TextProcess:
                             nx1 = max(0, int(vx1 - pl))
                             nx2 = min(fw, int(vx2 + pr))
                             
-                            vehicle_crop = best_frame[ny1:ny2, nx1:nx2].copy()
-                            if vehicle_crop.size == 0:
-                                vehicle_crop = best_frame
-                            logging.info(f"[Detector] ID:{obj_id} Vehicle cropped using tracker bbox with driver padding.")
+                            if ny2 > ny1 and nx2 > nx1:
+                                vehicle_crop = best_frame[ny1:ny2, nx1:nx2].copy()
+                            if vehicle_crop is None or vehicle_crop.size == 0:
+                                logging.info(f"[Error][Detector] ID:{obj_id} Vehicle crop is empty.")
+                                vehicle_crop = None
+                            else:
+                                logging.info(f"[Detector] ID:{obj_id} Vehicle cropped using tracker bbox with driver padding.")
                         except Exception as e:
                             logging.error(f"Vehicle crop error: {e}")
-                            vehicle_crop = best_frame
+                            vehicle_crop = None
+                    else:
+                        logging.info(f"[Error][Detector] ID:{obj_id} Vehicle bbox is None.")
+                        vehicle_crop = None
+
+                    # Strict policy: never send full frame; skip event when vehicle crop is unavailable.
+                    if vehicle_crop is None or vehicle_crop.size == 0:
+                        logging.info(f"[API] ID:{obj_id} Skipping entry - No valid vehicle crop.")
+                        return
+
+                    # Crop plate image from best_frame if bbox exists; otherwise use vehicle crop.
+                    if plate_bbox:
+                        px1, py1 = int(plate_bbox[0][0]), int(plate_bbox[0][1])
+                        px2, py2 = int(plate_bbox[1][0]), int(plate_bbox[1][1])
+                        if py2 > py1 and px2 > px1:
+                            number_plate_image = best_frame[py1:py2, px1:px2]
+                        else:
+                            number_plate_image = vehicle_crop
+                    else:
+                        number_plate_image = vehicle_crop
+                    
+                    # Never fallback to full frame.
+                    if number_plate_image is None or number_plate_image.size == 0:
+                        number_plate_image = vehicle_crop
+                    
+                    success, buff = cv2.imencode('.jpg', number_plate_image)
+                    encoded_lp_image = buff.tobytes() if success else b""
 
                     # Generate Event ID only if not provided
                     if not event_id:
@@ -350,14 +373,19 @@ class TextProcess:
 
                     # 4. Wait for and Collect Violations from EvidenceWorker
                     violations_found = []
-                    if event_id:
-                        # Wait up to 5 seconds for EvidenceWorker to finish encoding
-                        start_wait = time.time()
-                        while time.time() - start_wait < 5.0:
-                            if event_id in self.violation_results:
-                                violations_found = self.violation_results[event_id]
-                                break
-                            time.sleep(0.1)
+                    if event_id and self.config.get("process_evidence", True) and self.config.get("process_violation", True):
+                        # For low-latency mode, don't block publishing for evidence.
+                        # Configure with `evidence_wait_seconds` (default 0.0).
+                        wait_s = float(self.config.get("evidence_wait_seconds", 0.0) or 0.0)
+                        if wait_s > 0:
+                            start_wait = time.time()
+                            while time.time() - start_wait < wait_s:
+                                if event_id in self.violation_results:
+                                    violations_found = self.violation_results[event_id]
+                                    break
+                                time.sleep(0.05)
+                        else:
+                            violations_found = self.violation_results.get(event_id, [])
 
                     # Build New ITMS Payload Format
                     payload_json = {
@@ -374,9 +402,9 @@ class TextProcess:
                         "violations": violations_found
                     }
                     
-                    # LOG payload if testing is true
-                    if self.config.get("testing", {}).get("status", False):
-                        logging.info(f"[TESTING] Final Payload: {json.dumps(payload_json, indent=2)}")
+                    # # LOG payload if testing is true
+                    # if self.config.get("testing", {}).get("status", False):
+                    #     logging.info(f"[TESTING] Final Payload: {json.dumps(payload_json, indent=2)}")
                     
                     # Cleanup shared results
                     if event_id and event_id in self.violation_results:
@@ -390,6 +418,9 @@ class TextProcess:
                             os.makedirs(training_path, exist_ok=True)
                         file_name = t_new.strftime(self.fmt[9:17]) + '-' + clean_string + ".jpg"
                         cv2.imwrite(os.path.join(training_path, file_name), best_frame)
+
+                    logging.info("\n\n\n\n\n\n\n\n\n\n\n")
+                    logging.info("="*50)
 
                     logging.info(f"[API] ID:{obj_id} Data: {payload_json}")
                     
@@ -405,7 +436,10 @@ class TextProcess:
                                 response_500.put(payload_json.copy())
                         
                     # Log double spacing for readability
-                    logging.info("\n\n\n\n\n")
+                    logging.info("="*50)
+                    logging.info("\n\n\n\n\n\n\n\n\n\n\n")
+
+
             else:
                 logging.info(f"[API] ID:{obj_id} Plate string '{number_string}' is too short ({len(number_string)}) for {cam_name}")
 

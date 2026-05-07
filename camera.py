@@ -42,6 +42,7 @@ import time
 
 from fastapi import FastAPI
 import uvicorn
+from utils.log_context import log_context
 
 # Global state for display and validation
 def generate_event_id():
@@ -145,8 +146,6 @@ class FFmpegRTSPReader:
             "-analyzeduration", "1000000",
             "-probesize", "1000000",
 
-            "-c:v", "h264_cuvid",          # ✅ GPU decoder
-
             "-i", self.url,
 
             "-vf", f"scale_cuda={self.width}:{self.height}",  # ✅ GPU scaling
@@ -208,9 +207,6 @@ def custom_time(*args):
 #  ------------------------------------------
 #   Logging Setup
 #  ------------------------------------------
-
-# Thread-local storage for camera context
-log_context = threading.local()
 
 class CameraIdFilter(log.Filter):
     """
@@ -506,8 +502,16 @@ def evidence_worker(config):
                 minio_base = f"entries/{date_str}/{event_id}/violations/"
                 img_url = ""
                 if minio_client:
+                    # Guard against empty/invalid crops to avoid OpenCV imencode crash.
+                    if v_best_img is None or not hasattr(v_best_img, "size") or v_best_img.size == 0:
+                        logging.warning(f"[Evidence] ID:{track_id} Skipping {violation_type} image upload: empty crop.")
+                        continue
                     img_filename = f"{violation_type}_{uuid.uuid4().hex[:8]}.jpg"
-                    img_url = minio_client.upload_bytes(cv2.imencode('.jpg', v_best_img)[1].tobytes(), f"{minio_base}{img_filename}")
+                    ok, encoded = cv2.imencode('.jpg', v_best_img)
+                    if not ok or encoded is None:
+                        logging.warning(f"[Evidence] ID:{track_id} Skipping {violation_type} image upload: imencode failed.")
+                        continue
+                    img_url = minio_client.upload_bytes(encoded.tobytes(), f"{minio_base}{img_filename}")
                 
                 # Get numeric ID from config
                 v_id_map = config.get("violation_ids", {})
@@ -551,6 +555,9 @@ def ocr_worker(config, labels, rg_net):
             obj_id, img_list, bbox_list, lp_confss, zone_history, is_final, \
             best_frame, best_plate_bbox, displacement, v_type, v_bbox, \
             violation_batch, frame_buffer, track_len = data
+
+            process_violation = config.get("process_violation", True)
+            process_evidence = config.get("process_evidence", True)
             
             # 1. OCR Consensus on Plate Batch
             best_lp = "Unknown"
@@ -572,7 +579,7 @@ def ocr_worker(config, labels, rg_net):
             # Generate Event ID
             event_id = generate_event_id() # Unique for this entry
             
-            if violation_batch:
+            if process_violation and violation_batch:
                 # --- NEW: Detailed Per-Frame Debugging ---
                 is_testing = config.get("testing", {}).get("status", False)
                 if is_testing:
@@ -627,7 +634,10 @@ def ocr_worker(config, labels, rg_net):
                         logging.info(f"[Consensus] ID:{obj_id} Suppressing {v_type_name} (Conc: {count}/{total_samples} < {threshold})")
                 
                 if to_process:
-                    evidence_queue.put((obj_id, event_id, to_process, frame_buffer, best_frame, camera_name))
+                    if process_evidence:
+                        evidence_queue.put((obj_id, event_id, to_process, frame_buffer, best_frame, camera_name))
+                    else:
+                        logging.info(f"[Evidence] Evidence processing disabled; skipping evidence queue for ID:{obj_id}.")
 
             # 3. Final Submission via TextProcess (Backgrounded)
             if camera_name in text_processors:
@@ -747,6 +757,7 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
     args = SimpleNamespace(camera_name=camera_name)
     logger = setup_perfect_logging(config, camera_name)
     log_context.camera_name = camera_name # Set thread context for logging
+    process_violation = config.get("process_violation", True)
 
     # FPS Limiter setup
     target_fps = config.get("camera_fps_limit", 25)
@@ -779,13 +790,19 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
     # (Removed t_ocr and t_evid local starts)
 
     text_processors[camera_name] = TextProcess(config, camera_name, MQTT, violation_results=violation_results)
+
+    # If evidence/violations are disabled, avoid buffering per-frame evidence clips (saves CPU/RAM).
+    snapshot_cfg = dict(config.get("snapshot_config", {}) or {})
+    if not (config.get("process_evidence", True) and config.get("process_violation", True)):
+        snapshot_cfg["buffer_frames"] = False
+
     tracker = VehicleTracker(
         iou_threshold=config.get("IOU_THRESHOLD", 0.3),
         max_age=config.get("TRACKER_MAX_AGE", 15), 
         max_batch_size=config.get("max_plate_batch_size", 40),
         distance_threshold=config.get("DISTANCE_THRESHOLD", 2000), 
         distance_scale_factor=config.get("DISTANCE_SCALE_FACTOR", 2.0),
-        snapshot_config=config.get("snapshot_config", {})
+        snapshot_config=snapshot_cfg
     )
     
     # Scaling optimization (Default to 1280x720 for load reduction)
@@ -799,6 +816,7 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
     resolution_detected = False
     poly_res = (1920, 1080) # Default
     zone_polygons = {}
+    roi_polygon = None  # Main processing ROI (car_in_relative / car_in)
 
     fail_count = 0
     while True:
@@ -846,6 +864,18 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
                         zone_polygons["A"] = Polygon([(int(p[0]*w), int(p[1]*h)) for p in dir_cfg["zone_a"]])
                     if "zone_b" in dir_cfg:
                         zone_polygons["B"] = Polygon([(int(p[0]*w), int(p[1]*h)) for p in dir_cfg["zone_b"]])
+
+                # Primary ROI polygon for vehicle processing.
+                # Prefer relative ROI (scales with resolution), fallback to legacy absolute string ROI.
+                roi_rel = config.get("car_in_relative", {}).get(camera_name, [])
+                if roi_rel:
+                    roi_polygon = Polygon([(int(p[0] * w), int(p[1] * h)) for p in roi_rel])
+                elif config.get("car_in", {}).get(camera_name):
+                    try:
+                        roi_polygon = Polygon(eval(config["car_in"][camera_name]))
+                    except Exception:
+                        roi_polygon = None
+
                 resolution_detected = True
                 poly_res = (w, h)
                 log.info(f"[{camera_name}] Thread running at {w}x{h}")
@@ -863,7 +893,7 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
 
                     # 2. Nested Detection (Plate & Violations)
                     p_list, p_conf = [], []
-                    all_violations = [] # List of lists (one per vehicle)
+                    all_violations = [] if process_violation else None # List of lists (one per vehicle)
                     
                     if v_results and len(v_results[0].boxes) > 0:
                         for box in v_results[0].boxes:
@@ -872,17 +902,15 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
                             
                             conf = float(box.conf[0])
                             xyxy = box.xyxy[0].cpu().numpy()
-                            
-                            # ROI Centroid Filter: Skip vehicles outside of defined zones
-                            if zone_polygons:
+
+                            # --- STRICT VEHICLE ROI FILTER ---
+                            # Only process vehicles whose centroid is inside the configured ROI.
+                            # This is independent of direction/zone validation.
+                            if roi_polygon is not None:
                                 cx, cy = (xyxy[0] + xyxy[2]) / 2, (xyxy[1] + xyxy[3]) / 2
-                                in_roi = False
-                                for poly in zone_polygons.values():
-                                    if poly.contains(Point(cx, cy)):
-                                        in_roi = True
-                                        break
-                                if not in_roi:
-                                    continue # Completely ignore vehicles outside ROI
+                                if not roi_polygon.contains(Point(cx, cy)):
+                                    continue
+                            # ---------------------------------
                             
                             v_bbox = [(xyxy[0], xyxy[1]), (xyxy[2], xyxy[3])]
                             v_list.append(v_bbox)
@@ -907,16 +935,13 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
                             
                             v_crop = image[py1:py2, px1:px2].copy()
                             if v_crop.size == 0: 
-                                p_list.append(None); p_conf.append(0); all_violations.append([]); continue
+                                p_list.append(None); p_conf.append(0)
+                                if process_violation:
+                                    all_violations.append([])
+                                continue
                             
                             sub_model = bike_net if cls == 3 else car_net
                             veh_type = "motorcycle" if cls == 3 else "car"
-                            
-                            sub_thresh = config.get("models", {}).get("violation_threshold", 0.4)
-                            results = sub_model(v_crop, conf=sub_thresh, verbose=False)
-                            
-                            if cls == 3: # motorcycle debug
-                                logging.debug(f"[Bike-Debug] Crop Shape: {v_crop.shape}, Detections: {len(results[0].boxes) if results else 0}")
                             
                             # Define class maps based on model type
                             if veh_type == "motorcycle":
@@ -928,8 +953,14 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
                             
                             sub_thresh = config.get("models", {}).get("violation_threshold", 0.4)
                             min_plate_thresh = config.get("snapshot_config", {}).get("min_plate_confidence", 0.2)
-                            
+
+                            # Run the sub-model ONCE per vehicle crop.
+                            # Use a low threshold to not miss plate class (0), then apply class-specific thresholds below.
                             results = sub_model(v_crop, conf=0.1, verbose=False)
+                            if cls == 3:  # motorcycle debug
+                                logging.debug(
+                                    f"[Bike-Debug] Crop Shape: {v_crop.shape}, Detections: {len(results[0].boxes) if results else 0}"
+                                )
                             
                             current_v_viols = []
                             best_p_in_crop = None
@@ -954,7 +985,7 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
                                             ax2, ay2 = px1 + s_xyxy[2], py1 + s_xyxy[3]
                                             best_p_in_crop = [(ax1, ay1), (ax2, ay2)]
                                             best_p_conf_in_crop = s_conf
-                                    elif v_type_name in class_map.values():
+                                    elif process_violation and v_type_name in class_map.values():
                                         # Use violation-specific threshold
                                         if s_conf >= sub_thresh:
                                             # Store the CLEAN padded crop as evidence
@@ -965,7 +996,8 @@ def process_camera(camera_name, config, labels, ocr_net, v_net, cap):
                             
                             p_list.append(best_p_in_crop)
                             p_conf.append(best_p_conf_in_crop)
-                            all_violations.append(current_v_viols)
+                            if process_violation:
+                                all_violations.append(current_v_viols)
                     
                     # 3. Update Tracker
                     dir_mode = config.get("direction_config", {}).get(camera_name, {}).get("mode", "entry")
@@ -1068,10 +1100,13 @@ def camera_main():
     enabled_cams = cameras
     worker_count = max(2, min(8, len(enabled_cams) // 4)) 
     log.info(f"Starting {worker_count} shared OCR/Evidence workers for {len(enabled_cams)} cameras...")
+    process_evidence = config.get("process_evidence", True)
+    process_violation = config.get("process_violation", True)
     
     for i in range(worker_count): 
         Thread(target=ocr_worker, args=(config, labels, ocr_model), daemon=True).start()
-        Thread(target=evidence_worker, args=(config,), daemon=True).start()
+        if process_evidence and process_violation:
+            Thread(target=evidence_worker, args=(config,), daemon=True).start()
 
     # Start Status API
     log.info("[System] Starting Status API on port 8000...")

@@ -1,6 +1,8 @@
 {
   "site_name": "MySite",
   "verbose": false,
+  "process_violation": false,
+  "process_evidence": false,
   "enabled_cameras": [
     "c2"
   ],
@@ -10,7 +12,7 @@
     "vehicle_model": "model/vehicle_detection/yolov8n.pt",
     "car_violation_model": "model/car_model/car_model.pt",
     "bike_violation_model": "model/bike_model/bike_model.pt",
-    "vehicle_threshold": 0.4,
+    "vehicle_threshold": 0.6,
     "max_violation_batch_size": 4,
     "violation_consensus_threshold": 0.1,
     "violation_threshold": 0.4,
@@ -25,13 +27,13 @@
     },
     "ocr_threshold": 0.4,
     "validate_indian_plate": false,
-    "min_plate_length": 2,
+    "min_plate_length": 3,
     "use_fp16": false
   },
   "snapshot_config": {
     "min_plate_confidence": 0.2,
     "allow_no_plate_oversight": false,
-    "min_vehicle_confidence": 0.3
+    "min_vehicle_confidence": 0.5
   },
   "crop_padding": {
     "pad_top": 100,
@@ -54,13 +56,13 @@
     "parent_folder": "images"
   },
   "log_path": "logs",
-  "camera_fps": 4,
+  "camera_fps": 8,
   "zone_validation": false,
   "batch_size": 2,
   "max_plate_batch_size": 30,
   "ocr_chunk_size": 30,
-  "show_video": false,
-  "draw_inference": false,
+  "show_video": true,
+  "draw_inference": true,
   "feed_cuts_notification": false,
   "outbound": true,
   "mail_time_delay": 3600,
@@ -104,7 +106,7 @@
     "time_to_fly": 30
   },
   "rabbitmq": {
-    "host": "139.84.222.119",
+    "host": "139.84.156.178",
     "port": 5672,
     "username": "guest",
     "password": "password",
@@ -172,37 +174,37 @@
   "car_in_relative": {
     "c2": [
       [
-        0.0045,
-        0.0151
-      ],
-      [
-        0.9918,
+        0.0071,
         0.0092
       ],
       [
-        0.9944,
-        0.9901
+        0.9926,
+        0.0079
       ],
       [
-        0.0037,
-        0.9941
+        0.9952,
+        0.9855
+      ],
+      [
+        0.0052,
+        0.9954
       ]
     ],
     "c1": [
       [
+        0.6801,
+        0.0079
+      ],
+      [
         0.003,
-        0.0092
+        0.0164
       ],
       [
-        0.9959,
-        0.0066
+        0.003,
+        0.9888
       ],
       [
-        0.9974,
-        0.9928
-      ],
-      [
-        0.0045,
+        0.7522,
         0.9941
       ]
     ]
@@ -213,8 +215,9 @@
     "cooldown_seconds": 300,
     "similarity_threshold": 0.85
   },
-  "TRACKER_MAX_AGE": 2,
+  "evidence_wait_seconds": 0.0,
+  "TRACKER_MAX_AGE": 4,
   "DISTANCE_THRESHOLD": 1000,
-  "DISTANCE_SCALE_FACTOR": 2.5,
-  "IOU_THRESHOLD": 0.2
+  "DISTANCE_SCALE_FACTOR": 2.0,
+  "IOU_THRESHOLD": 0.1
 }

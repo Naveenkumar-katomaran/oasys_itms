@@ -12,7 +12,6 @@ class LicenseError(Exception):
 
 def verify_license():
     import sys
-
     # -----------------------------
     # Detect runtime environment
     # -----------------------------
